@@ -211,6 +211,24 @@
   let vh = window.innerHeight;
   let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
+  // ---- User zoom: screen' = screen * z + t  (z in 1..MAX_ZOOM) -------------------
+  const MAX_ZOOM = 8;
+  const userView = { z: 1, tx: 0, ty: 0, tz: 1, ttx: 0, tty: 0 };
+  function clampView(v) {
+    v.tz = clamp(v.tz, 1, MAX_ZOOM);
+    // keep the zoomed screen covering the viewport (no panning off into nothing)
+    v.ttx = clamp(v.ttx, vw * (1 - v.tz), 0);
+    v.tty = clamp(v.tty, vh * (1 - v.tz), 0);
+  }
+  function zoomAt(cx, cy, newZ) {
+    const z0 = userView.tz;
+    const z1 = clamp(newZ, 1, MAX_ZOOM);
+    userView.ttx = cx - (cx - userView.ttx) * (z1 / z0);
+    userView.tty = cy - (cy - userView.tty) * (z1 / z0);
+    userView.tz = z1;
+    clampView(userView);
+  }
+
   const camera = {
     scale: 1,
     offsetX: 0,
@@ -239,6 +257,7 @@
       const fh = FRAME[3] - FRAME[1];
       this.baseScale = Math.min(vw / fw, (vh * 0.97) / fh);
       this.baseOffsetX = (vw - fw * this.baseScale) * 0.5 - FRAME[0] * this.baseScale;
+      clampView(userView);
       this.baseOffsetY = Math.max(0, (vh - fh * this.baseScale) * 0.5) + (vh * 0.97 < fh * this.baseScale + 1 ? vh * 0.03 : 0) - FRAME[1] * this.baseScale;
     },
 
@@ -289,6 +308,12 @@
       this.offsetY = startOY + (closeOffsetY - startOY) * zp;
       void baseXScaled;
       void baseYScaled;
+
+      // User zoom & pan (pinch / wheel / drag), applied on top in screen space
+      const uz = userView.z;
+      this.scale *= uz;
+      this.offsetX = this.offsetX * uz + userView.tx;
+      this.offsetY = this.offsetY * uz + userView.ty;
     },
 
     screenToPortraitX(sx) {
@@ -730,6 +755,74 @@
     });
   }, { passive: true });
   window.addEventListener('pointerleave', () => cursor.onLeave(), { passive: true });
+
+  // ---- Zoom gestures: pinch (touch), wheel / trackpad pinch (desktop), drag to pan
+  //      when zoomed in, double-tap / double-click to zoom in or reset.
+  const touches = new Map();
+  let pinch = null, pan = null, lastTap = { t: 0, x: 0, y: 0 };
+  canvas.addEventListener('pointerdown', (e) => {
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    if (touches.size === 2) {
+      const [a, b] = [...touches.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, z: userView.tz, tx: userView.ttx, ty: userView.tty };
+      pan = null;
+    } else if (touches.size === 1) {
+      pan = { x: e.clientX, y: e.clientY, tx: userView.ttx, ty: userView.tty };
+      // double-tap / double-click
+      const now = performance.now();
+      if (now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+        if (userView.tz > 1.05) { userView.tz = 1; userView.ttx = 0; userView.tty = 0; }
+        else zoomAt(e.clientX, e.clientY, 2.6);
+        lastTap.t = 0;
+      } else {
+        lastTap = { t: now, x: e.clientX, y: e.clientY };
+      }
+    }
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!touches.has(e.pointerId)) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && touches.size >= 2) {
+      const [a, b] = [...touches.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const z1 = clamp(pinch.z * d / pinch.d, 1, MAX_ZOOM);
+      userView.tz = z1;
+      userView.ttx = mx - (pinch.mx - pinch.tx) * (z1 / pinch.z);
+      userView.tty = my - (pinch.my - pinch.ty) * (z1 / pinch.z);
+      clampView(userView);
+      userView.z = userView.tz; userView.tx = userView.ttx; userView.ty = userView.tty;   // follow fingers exactly
+    } else if (pan && userView.tz > 1.01) {
+      userView.ttx = pan.tx + (e.clientX - pan.x);
+      userView.tty = pan.ty + (e.clientY - pan.y);
+      clampView(userView);
+      if (e.pointerType !== 'mouse') { userView.tx = userView.ttx; userView.ty = userView.tty; }
+    }
+  });
+  const endPointer = (e) => {
+    touches.delete(e.pointerId);
+    if (touches.size < 2) pinch = null;
+    if (touches.size === 1) {
+      const [a] = [...touches.values()];
+      pan = { x: a.x, y: a.y, tx: userView.ttx, ty: userView.tty };
+    } else if (touches.size === 0) pan = null;
+  };
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const k = e.ctrlKey ? 0.012 : 0.0016;   // trackpad pinch arrives as ctrl+wheel
+    zoomAt(e.clientX, e.clientY, userView.tz * Math.exp(-e.deltaY * k));
+  }, { passive: false });
+  // Safari's own pinch-zoom gesture events
+  ['gesturestart', 'gesturechange'].forEach((t) => document.addEventListener(t, (e) => e.preventDefault(), { passive: false }));
+  window.addEventListener('keydown', (e) => {
+    if (e.target && /input|textarea|button/i.test(e.target.tagName)) return;
+    if (e.key === '+' || e.key === '=') zoomAt(vw / 2, vh / 2, userView.tz * 1.35);
+    else if (e.key === '-' || e.key === '_') zoomAt(vw / 2, vh / 2, userView.tz / 1.35);
+    else if (e.key === '0') { userView.tz = 1; userView.ttx = 0; userView.tty = 0; }
+  });
   window.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') cursor.onLeave(); }, { passive: true });
   window.addEventListener('pointercancel', () => cursor.onLeave(), { passive: true });
   // Wallpaper mode on phones: keep the screen awake after the first tap (where supported)
@@ -763,6 +856,11 @@
     const elapsed = manualElapsed !== null ? manualElapsed : (now - startTime) * 0.001;
 
     clockNow = elapsed;
+    // Ease the user zoom toward its target (wheel / double-tap feel smooth)
+    const zr = 1 - Math.exp(-dt * 14);
+    userView.z += (userView.tz - userView.z) * zr;
+    userView.tx += (userView.ttx - userView.tx) * zr;
+    userView.ty += (userView.tty - userView.ty) * zr;
     // Update independent top-level systems
     camera.update(elapsed);
     cursor.update(dt);
@@ -1222,6 +1320,7 @@
     clearElapsed() { manualElapsed = null; startTime = performance.now(); },
     setBlink(b) { eyeSystem.forcedBlink = b; },
     setCursor(x, y) { cursor.onMove(x, y); },
+    setZoom(z, cx, cy) { zoomAt(cx == null ? vw / 2 : cx, cy == null ? vh / 2 : cy, z); userView.z = userView.tz; userView.tx = userView.ttx; userView.ty = userView.tty; },
     setViewer(x, y, present) {
       viewer.present = !!present;
       if (present) { viewer.x = x; viewer.y = y; viewer.t = clockNow; }
@@ -1237,6 +1336,7 @@
         gazeX: eyeSystem.gazeX,
         gazeY: eyeSystem.gazeY,
         leanX: eyeSystem.leanX,
+        zoom: userView.z,
         viewer: { ...viewer },
       };
     }

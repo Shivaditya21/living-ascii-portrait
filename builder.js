@@ -34,8 +34,92 @@
     return modelsReady;
   }
 
+  // ---- Background removal: U²-Net "silueta" (clean cut-outs) via onnxruntime-web,
+  //      with MediaPipe Selfie Segmentation as a fallback.
+  const SILUETA_URL = 'vendor/silueta/silueta.onnx';
+  const MODEL_CACHE = 'living-portrait-models-v1';
+  let siluetaSession = null;
+
+  async function fetchModel(onStatus) {
+    // Keep the 44 MB model on the device after the first download
+    try {
+      if ('caches' in window) {
+        const cache = await caches.open(MODEL_CACHE);
+        const hit = await cache.match(SILUETA_URL);
+        if (hit) return new Uint8Array(await hit.arrayBuffer());
+      }
+    } catch (err) { /* no cache storage */ }
+    const res = await fetch(SILUETA_URL);
+    if (!res.ok) throw new Error('model ' + res.status);
+    const total = +res.headers.get('content-length') || 44173029;
+    const reader = res.body.getReader();
+    const buf = new Uint8Array(total);
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (got + value.length > buf.length) throw new Error('size');
+      buf.set(value, got);
+      got += value.length;
+      onStatus(`Downloading background remover… ${Math.round(got / total * 100)}% (first time only)`);
+    }
+    const data = got === buf.length ? buf : buf.slice(0, got);
+    try {
+      if ('caches' in window) {
+        const cache = await caches.open(MODEL_CACHE);
+        await cache.put(SILUETA_URL, new Response(data, { headers: { 'Content-Type': 'application/octet-stream' } }));
+      }
+    } catch (err) { /* storage full */ }
+    return data;
+  }
+
+  async function segmentSilueta(canvas, onStatus) {
+    const ort = window.ort;
+    if (!ort) throw new Error('no ort');
+    if (!siluetaSession) {
+      ort.env.wasm.wasmPaths = new URL('vendor/silueta/', location.href).href;
+      ort.env.wasm.numThreads = 1;
+      const bytes = await fetchModel(onStatus);
+      onStatus('Separating from the background…');
+      siluetaSession = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+    }
+    // Same preprocessing as rembg: 320×320, divide by the image max, ImageNet mean/std
+    const S = 320;
+    const c = document.createElement('canvas');
+    c.width = S; c.height = S;
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.imageSmoothingQuality = 'high';
+    cx.drawImage(canvas, 0, 0, S, S);
+    const px = cx.getImageData(0, 0, S, S).data;
+    let mx = 1;
+    for (let i = 0; i < S * S; i++) mx = Math.max(mx, px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+    const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+    const input = new Float32Array(3 * S * S);
+    for (let i = 0; i < S * S; i++) {
+      for (let ch = 0; ch < 3; ch++) input[ch * S * S + i] = (px[i * 4 + ch] / mx - mean[ch]) / std[ch];
+    }
+    const feeds = { [siluetaSession.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, S, S]) };
+    const out = await siluetaSession.run(feeds);
+    const pred = out[siluetaSession.outputNames[0]].data;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < S * S; i++) { if (pred[i] < lo) lo = pred[i]; if (pred[i] > hi) hi = pred[i]; }
+    const m = cx.createImageData(S, S);
+    for (let i = 0; i < S * S; i++) {
+      const v = Math.round((pred[i] - lo) / Math.max(1e-6, hi - lo) * 255);
+      m.data[i * 4] = m.data[i * 4 + 1] = m.data[i * 4 + 2] = v;
+      m.data[i * 4 + 3] = 255;
+    }
+    cx.putImageData(m, 0, 0);
+    const outC = document.createElement('canvas');
+    outC.width = canvas.width; outC.height = canvas.height;
+    const oc = outC.getContext('2d');
+    oc.imageSmoothingQuality = 'high';
+    oc.drawImage(c, 0, 0, outC.width, outC.height);
+    return outC;
+  }
+
   let segmenter = null;
-  function segment(canvas) {
+  function segmentMediaPipe(canvas) {
     return new Promise((resolve, reject) => {
       if (!segmenter) {
         segmenter = new window.SelfieSegmentation({ locateFile: (f) => 'vendor/mediapipe/' + f });
@@ -113,13 +197,25 @@
     src.getContext('2d').drawImage(img, 0, 0, src.width, src.height);
 
     onStatus('Finding the face…');
-    const det = await fa.detectSingleFace(src, new fa.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.35 }))
+    let det = await fa.detectSingleFace(src, new fa.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.35 }))
       .withFaceLandmarks(true);
+    if (!det) {
+      // Second, finer pass for photos where the face is small
+      det = await fa.detectSingleFace(src, new fa.TinyFaceDetectorOptions({ inputSize: 800, scoreThreshold: 0.25 }))
+        .withFaceLandmarks(true);
+    }
     if (!det) throw new Error('NO_FACE');
     const P = det.landmarks.positions;
 
     onStatus('Separating from the background…');
-    const maskCanvas = await segment(src);
+    let maskCanvas;
+    try {
+      maskCanvas = await segmentSilueta(src, onStatus);
+    } catch (err) {
+      console.warn('silueta failed, using MediaPipe', err);
+      onStatus('Separating from the background…');
+      maskCanvas = await segmentMediaPipe(src);
+    }
 
     // ---- normalise: scale so the jaw is JAW_TARGET wide, eyes at EYE_ANCHOR
     const avg = (a, b) => { let x = 0, y = 0; for (let i = a; i <= b; i++) { x += P[i].x; y += P[i].y; } const n = b - a + 1; return { x: x / n, y: y / n }; };
