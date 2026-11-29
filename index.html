@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Living ASCII Portrait</title>
+  <meta name="description" content="Turn a photo into a living ASCII portrait: flowing hair, blinking eyes that follow your finger, or your face through the camera. Runs on your device; your photo is never uploaded." />
+  <meta name="theme-color" content="#000000" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <meta name="apple-mobile-web-app-title" content="Portrait" />
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    /* Start screen: plain black terminal page, one call to action */
+    :root { --ink: #e9eef5; --dim: #8a93a0; --line: rgba(255,255,255,.16); --accent: #53e08a; }
+    .ui { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; z-index: 4;
+          font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--ink);
+          overflow-y: auto; user-select: text; -webkit-user-select: text; }
+    .ui[hidden] { display: none; }
+    .card { width: min(560px, 100%); text-align: center; }
+    .art { font: 600 clamp(7px, 1.9vw, 11px)/1.05 "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; color: #cfd6df;
+           white-space: pre; margin: 0 auto 26px; opacity: .9; }
+    h1 { font: 600 clamp(30px, 6vw, 44px)/1.08 "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; letter-spacing: -.01em; margin: 0 0 14px; text-wrap: balance; }
+    p.lead { color: var(--dim); margin: 0 auto 28px; max-width: 42ch; }
+    .pick { display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 28px; border-radius: 999px;
+            background: var(--ink); color: #000; font-weight: 600; font-size: 17px; cursor: pointer; border: 0; }
+    .pick:hover { background: #fff; }
+    .pick:focus-within, .pick:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+    .pick input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .drop-hint { color: var(--dim); font-size: 13px; margin-top: 12px; }
+    ul.tips { list-style: none; padding: 0; margin: 30px auto 0; display: grid; gap: 8px; max-width: 420px; text-align: left; color: var(--dim); font-size: 14px; }
+    ul.tips li { display: grid; grid-template-columns: 22px 1fr; }
+    ul.tips li::before { content: "›"; color: var(--accent); font-family: monospace; }
+    .private { margin-top: 26px; font-size: 13px; color: var(--dim); border-top: 1px solid var(--line); padding-top: 16px; }
+    .private b { color: var(--ink); font-weight: 600; }
+    body.dragging .card { outline: 2px dashed var(--line); outline-offset: 18px; border-radius: 16px; }
+
+    .status { font: 15px/1.5 "SF Mono", Menlo, Consolas, monospace; color: var(--ink); text-align: center; }
+    .status .spin { display: inline-block; width: 1ch; }
+    .status .err { color: #ffb4a8; margin-bottom: 18px; max-width: 40ch; }
+    .status button { min-height: 44px; padding: 0 22px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink); font-size: 15px; cursor: pointer; }
+
+    .bar { position: fixed; top: max(14px, env(safe-area-inset-top)); right: 14px; display: flex; gap: 8px; z-index: 5;
+           opacity: 0; transition: opacity .8s ease; pointer-events: none; }
+    .bar.show { opacity: .5; pointer-events: auto; }
+    .bar.show:hover, .bar.show:focus-within { opacity: 1; }
+    .bar button { min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.25);
+                  background: rgba(10,10,12,.6); color: var(--ink); font: 500 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); cursor: pointer; }
+    .bar button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { .bar { transition: none; } }
+  </style>
+</head>
+<body>
+  <canvas id="wallpaper" aria-label="Living ASCII Portrait"></canvas>
+
+  <section class="ui" id="start">
+    <div class="card">
+<pre class="art" aria-hidden="true">      .:-=+**##%%##**+=-:.
+   :=*%@@@@@@@@@@@@@@@@@%*=:
+  +%@@%*=-::..    ..::-=*%@@%+
+ #@%+:   .-+*#####*+-.   :+%@#
+ @%:  :*%@@@@@@@@@@@@@%*:  :%@
+ @*  =@@@#+-:.  .:-+#@@@=  *@
+ %%. *@@*  (o)    (o) *@@* .%%
+ :@%:-@@#      __      #@@-:%@:
+  -%@#@@@+:  `----'  :+@@@#@%-
+    :+%@@@@%#*+==+*#%@@@@%+:
+       .:-=+*##%%##*+=-:.</pre>
+      <h1>Living ASCII Portrait</h1>
+      <p class="lead">Turn a photo into a moving ASCII portrait. The hair flows, the eyes blink and follow your finger, or your face through the camera.</p>
+      <label class="pick" id="pickLabel">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.2"/><path d="M8 5l1.5-2h5L16 5"/></svg>
+        Choose a photo
+        <input type="file" id="file" accept="image/*" />
+      </label>
+      <div class="drop-hint">or drop an image here</div>
+      <ul class="tips">
+        <li>A clear, front-facing photo works best, with both eyes visible.</li>
+        <li>Long hair and a plain background give the best flowing effect.</li>
+        <li>Phones: make a portrait, then Share → Add to Home Screen. The icon opens straight into it, like a live wallpaper.</li>
+        <li>Want to send it as a surprise? Use “Save as file” and send the file.</li>
+      </ul>
+      <div class="private"><b>Your photo never leaves your device.</b> Everything is processed in this browser. Only the finished ASCII portrait is remembered, in this browser, until you choose “New photo”.</div>
+    </div>
+  </section>
+
+  <section class="ui" id="busy" hidden>
+    <div class="status" role="status" aria-live="polite"><span class="spin" id="spin">|</span> <span id="msg">Working…</span></div>
+  </section>
+
+  <section class="ui" id="fail" hidden>
+    <div class="status"><div class="err" id="errMsg"></div><button type="button" id="retry">Try another photo</button></div>
+  </section>
+
+  <div class="bar" id="bar">
+    <button type="button" id="newBtn">New photo</button>
+    <button type="button" id="saveBtn">Save as file</button>
+  </div>
+
+  <script src="vendor/face-api.js"></script>
+  <script src="vendor/mediapipe/selfie_segmentation.js"></script>
+  <script src="builder.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
