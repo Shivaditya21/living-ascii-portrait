@@ -9,7 +9,7 @@ Turn any photo into a living ASCII portrait: characters fall into place, the cam
 1. Open the site and tap **Choose a photo** (a clear, front-facing photo with both eyes visible works best).
 2. Watch it build, then:
    - drag a finger or move the mouse, and the eyes follow;
-   - pinch (phone) or scroll / trackpad-pinch (computer) to zoom in up to 8×, drag to move around, double-tap or double-click to zoom in or reset (`+`, `-`, `0` keys also work);
+   - pinch (phone) or scroll / trackpad-pinch (computer) to zoom in up to 8× or out to the whole photo, drag to move around when zoomed, double-tap or double-click to switch between the close-up and the whole photo (`+`, `-` keys zoom, `0` shows the whole photo);
    - tap **Let the eyes follow you** to use the front camera, and the eyes follow your head;
    - **Save as file** downloads one self-contained `.html` you can send to someone (works offline, just double-click it);
    - **New photo** starts over.

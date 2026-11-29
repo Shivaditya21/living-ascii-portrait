@@ -214,15 +214,15 @@
   // ---- User zoom: screen' = screen * z + t  (z in 1..MAX_ZOOM) -------------------
   const MAX_ZOOM = 8;
   const userView = { z: 1, tx: 0, ty: 0, tz: 1, ttx: 0, tty: 0 };
+  // zMin: how far the user can zoom out from the current automatic framing so the
+  // whole portrait fits the screen (updated every frame by the camera)
+  let zMin = 1;
   function clampView(v) {
-    v.tz = clamp(v.tz, 1, MAX_ZOOM);
-    // keep the zoomed screen covering the viewport (no panning off into nothing)
-    v.ttx = clamp(v.ttx, vw * (1 - v.tz), 0);
-    v.tty = clamp(v.tty, vh * (1 - v.tz), 0);
+    v.tz = clamp(v.tz, zMin, MAX_ZOOM);
   }
   function zoomAt(cx, cy, newZ) {
     const z0 = userView.tz;
-    const z1 = clamp(newZ, 1, MAX_ZOOM);
+    const z1 = clamp(newZ, zMin, MAX_ZOOM);
     userView.ttx = cx - (cx - userView.ttx) * (z1 / z0);
     userView.tty = cy - (cy - userView.tty) * (z1 / z0);
     userView.tz = z1;
@@ -310,10 +310,29 @@
       void baseYScaled;
 
       // User zoom & pan (pinch / wheel / drag), applied on top in screen space
+      const autoS = this.scale, autoX = this.offsetX, autoY = this.offsetY;
+      // Zooming out can go all the way back to the whole portrait
+      zMin = Math.min(1, this.baseScale / autoS);
+      if (userView.tz < zMin) userView.tz = zMin;
+      if (userView.z < zMin) userView.z = zMin;
+      // Keep the portrait on screen: centre it when it is smaller than the screen,
+      // otherwise do not let it be dragged past its edges.
+      const fitAxis = (o, S, f0, f1, V) => {
+        const w = (f1 - f0) * S;
+        return w <= V ? (V - w) / 2 - f0 * S : clamp(o, V - f1 * S, -f0 * S);
+      };
+      const tS = autoS * userView.tz;
+      userView.ttx += fitAxis(autoX * userView.tz + userView.ttx, tS, FRAME[0], FRAME[2], vw) - (autoX * userView.tz + userView.ttx);
+      userView.tty += fitAxis(autoY * userView.tz + userView.tty, tS, FRAME[1], FRAME[3], vh) - (autoY * userView.tz + userView.tty);
       const uz = userView.z;
-      this.scale *= uz;
-      this.offsetX = this.offsetX * uz + userView.tx;
-      this.offsetY = this.offsetY * uz + userView.ty;
+      if (Math.abs(uz - 1) > 1e-4 || userView.tx || userView.ty) {
+        const S = autoS * uz;
+        userView.tx += fitAxis(autoX * uz + userView.tx, S, FRAME[0], FRAME[2], vw) - (autoX * uz + userView.tx);
+        userView.ty += fitAxis(autoY * uz + userView.ty, S, FRAME[1], FRAME[3], vh) - (autoY * uz + userView.ty);
+      }
+      this.scale = autoS * uz;
+      this.offsetX = autoX * uz + userView.tx;
+      this.offsetY = autoY * uz + userView.ty;
     },
 
     screenToPortraitX(sx) {
@@ -772,8 +791,10 @@
       // double-tap / double-click
       const now = performance.now();
       if (now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+        // close-up → whole portrait → back in on the tapped spot
         if (userView.tz > 1.05) { userView.tz = 1; userView.ttx = 0; userView.tty = 0; }
-        else zoomAt(e.clientX, e.clientY, 2.6);
+        else if (userView.tz > zMin + 0.05) { userView.tz = zMin; }
+        else zoomAt(e.clientX, e.clientY, Math.max(1, zMin * 2.4));
         lastTap.t = 0;
       } else {
         lastTap = { t: now, x: e.clientX, y: e.clientY };
@@ -787,13 +808,14 @@
       const [a, b] = [...touches.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-      const z1 = clamp(pinch.z * d / pinch.d, 1, MAX_ZOOM);
+      const z1 = clamp(pinch.z * d / pinch.d, zMin, MAX_ZOOM);
       userView.tz = z1;
       userView.ttx = mx - (pinch.mx - pinch.tx) * (z1 / pinch.z);
       userView.tty = my - (pinch.my - pinch.ty) * (z1 / pinch.z);
       clampView(userView);
       userView.z = userView.tz; userView.tx = userView.ttx; userView.ty = userView.tty;   // follow fingers exactly
-    } else if (pan && userView.tz > 1.01) {
+    } else if (pan && Math.abs(userView.tz - 1) > 0.02 && (e.pointerType !== 'mouse' || e.buttons)) {
+      // one-finger drag pans only after the user has zoomed; otherwise it steers the eyes
       userView.ttx = pan.tx + (e.clientX - pan.x);
       userView.tty = pan.ty + (e.clientY - pan.y);
       clampView(userView);
@@ -821,7 +843,7 @@
     if (e.target && /input|textarea|button/i.test(e.target.tagName)) return;
     if (e.key === '+' || e.key === '=') zoomAt(vw / 2, vh / 2, userView.tz * 1.35);
     else if (e.key === '-' || e.key === '_') zoomAt(vw / 2, vh / 2, userView.tz / 1.35);
-    else if (e.key === '0') { userView.tz = 1; userView.ttx = 0; userView.tty = 0; }
+    else if (e.key === '0') { userView.tz = zMin; }
   });
   window.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') cursor.onLeave(); }, { passive: true });
   window.addEventListener('pointercancel', () => cursor.onLeave(), { passive: true });
