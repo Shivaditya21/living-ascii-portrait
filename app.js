@@ -132,4 +132,9 @@
     }
     setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 2500);
   });
+
+  // Installable app on Android (Install / Add to Home screen opens full screen)
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  }
 }
